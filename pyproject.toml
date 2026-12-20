@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deployguard"
+version = "0.1.0"
+description = "A production doctor for Laravel apps — checks the things that actually break deploys"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "Kybernest" }]
+keywords = ["laravel", "deploy", "devops", "aapanel", "permissions", "backup"]
+classifiers = [
+    "Environment :: Console",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Systems Administration",
+]
+
+[project.scripts]
+deployguard = "deployguard:main"
+
+[tool.setuptools]
+py-modules = ["deployguard"]
