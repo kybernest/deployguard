@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "deployguard"
+name = "kybernest-deployguard"
 version = "0.1.0"
 description = "A production doctor for Laravel apps — checks the things that actually break deploys"
 readme = "README.md"
