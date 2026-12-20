@@ -31,8 +31,8 @@ deploy, in cron, or as a CI gate.
 curl -O https://raw.githubusercontent.com/kybernest/deployguard/main/deployguard.py
 python3 deployguard.py --path /www/wwwroot/myapp
 
-# Or with pipx:
-pipx install deployguard
+# Or with pipx, straight from GitHub:
+pipx install git+https://github.com/kybernest/deployguard.git
 ```
 
 ## Usage
