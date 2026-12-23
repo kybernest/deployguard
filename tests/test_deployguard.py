@@ -100,6 +100,61 @@ class DeployGuardTest(unittest.TestCase):
         os.symlink(self.root / "gone", self.root / "public/storage")
         self.assertEqual(statuses(self.run_dg())["storage-link"], dg.FAIL)
 
+    def test_git_in_webroot_fails(self):
+        (self.root / ".git").mkdir()
+        self.assertEqual(statuses(self.run_dg())["webroot-exposed"], dg.FAIL)
+
+    def test_sql_dump_in_public_fails(self):
+        (self.root / "public" / "shop.sql").write_text("CREATE TABLE users...")
+        self.assertEqual(statuses(self.run_dg())["webroot-exposed"], dg.FAIL)
+
+    def test_sql_dump_in_app_root_warns(self):
+        (self.root / "shop.sql").write_text("CREATE TABLE users...")
+        self.assertEqual(statuses(self.run_dg())["webroot-exposed"], dg.WARN)
+
+    def test_cors_wildcard_with_credentials_fails(self):
+        (self.root / "config").mkdir(exist_ok=True)
+        (self.root / "config" / "cors.php").write_text(
+            "<?php return ['allowed_origins' => ['*'], 'supports_credentials' => true];")
+        self.assertEqual(statuses(self.run_dg())["cors-wildcard"], dg.FAIL)
+
+    def test_cors_wildcard_warns_and_restricted_passes(self):
+        (self.root / "config").mkdir(exist_ok=True)
+        (self.root / "config" / "cors.php").write_text(
+            "<?php return ['allowed_origins' => ['*'], 'supports_credentials' => false];")
+        self.assertEqual(statuses(self.run_dg())["cors-wildcard"], dg.WARN)
+        (self.root / "config" / "cors.php").write_text(
+            "<?php return ['allowed_origins' => ['https://example.com']];")
+        self.assertEqual(statuses(self.run_dg())["cors-wildcard"], dg.PASS)
+
+    def test_sqlite_world_readable_fails(self):
+        (self.root / "database").mkdir(exist_ok=True)
+        db = self.root / "database" / "database.sqlite"
+        db.write_bytes(b"sqlite")
+        os.chmod(db, 0o644)
+        self.assertEqual(statuses(self.run_dg())["sqlite-permissions"], dg.FAIL)
+        os.chmod(db, 0o600)
+        self.assertEqual(statuses(self.run_dg())["sqlite-permissions"], dg.PASS)
+
+    def test_debug_package_in_require_warns(self):
+        (self.root / "composer.json").write_text(
+            '{"require": {"laravel/telescope": "^5.0"}}')
+        self.assertEqual(statuses(self.run_dg())["debug-packages"], dg.WARN)
+        (self.root / "composer.json").write_text(
+            '{"require-dev": {"laravel/telescope": "^5.0"}}')
+        self.assertEqual(statuses(self.run_dg())["debug-packages"], dg.PASS)
+
+    def test_old_composer_lock_warns(self):
+        old = time.time() - 45 * 86400
+        os.utime(self.root / "composer.lock", (old, old))
+        self.assertEqual(statuses(self.run_dg())["composer-lock-age"], dg.WARN)
+
+    def test_http_app_url_and_insecure_cookie(self):
+        make_app(self.root, env_extra="APP_URL=http://example.com\nSESSION_SECURE_COOKIE=false\n")
+        s = statuses(self.run_dg())
+        self.assertEqual(s["app-url"], dg.WARN)
+        self.assertEqual(s["session-secure-cookie"], dg.FAIL)
+
     def test_exit_codes(self):
         self.assertEqual(dg.main(["--path", str(self.root),
                                   "--backup-dir", str(self.backups)]), 0)
