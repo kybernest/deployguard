@@ -26,13 +26,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import stat
 import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 PASS, WARN, FAIL = "pass", "warn", "fail"
 
@@ -145,6 +146,22 @@ def check_env_file(root: Path, env: dict[str, str], r: Report) -> None:
               "database or redis survives deploys and multiple servers better.")
     else:
         r.add("session-driver", PASS, f"SESSION_DRIVER={env.get('SESSION_DRIVER', 'file (default)')}")
+
+    app_url = env.get("APP_URL", "")
+    if app_env == "production" and app_url.startswith("http://"):
+        r.add("app-url", WARN,
+              "APP_URL is http:// in production — generated links and cookies may downgrade to plain HTTP",
+              "Set APP_URL=https://your-domain and force HTTPS at the web server (redirect port 80).")
+    else:
+        r.add("app-url", PASS, "APP_URL is https" if app_url.startswith("https://") else "APP_URL not set to plain http")
+
+    secure_cookie = env.get("SESSION_SECURE_COOKIE", "").lower()
+    if app_env == "production" and secure_cookie in ("false", "0", "no"):
+        r.add("session-secure-cookie", FAIL,
+              "SESSION_SECURE_COOKIE=false in production — session cookie can travel over plain HTTP",
+              "Set SESSION_SECURE_COOKIE=true (requires HTTPS everywhere).")
+    else:
+        r.add("session-secure-cookie", PASS, "secure session cookie not disabled")
 
 
 def check_directory_permissions(root: Path, r: Report) -> None:
@@ -291,6 +308,123 @@ def check_backups(dirs: list[Path], max_age_hours: float, r: Report) -> None:
         r.add("backups", PASS, f"Newest backup {age_h:.1f}h old ({newest[1].name})")
 
 
+EXPOSED_SUFFIXES = (".sql", ".dump", ".postman_collection.json")
+
+
+def check_webroot_exposed(root: Path, r: Report) -> None:
+    """Audit 2026-12-23: .git + shop.sql + a Postman collection sat in a webroot."""
+    exposed: list[str] = []
+    for rel in (".git", "public/.git"):
+        if (root / rel).exists():
+            exposed.append(rel + "/")
+    public = root / "public"
+    if public.is_dir():
+        for p in public.rglob("*"):
+            if p.is_file() and p.name.lower().endswith(EXPOSED_SUFFIXES):
+                exposed.append(str(p.relative_to(root)))
+    root_dumps = [p.name for p in root.glob("*")
+                  if p.is_file() and p.name.lower().endswith((".sql", ".dump"))]
+    if exposed:
+        shown = ", ".join(exposed[:5]) + (" …" if len(exposed) > 5 else "")
+        r.add("webroot-exposed", FAIL,
+              f"Downloadable-looking files in the webroot: {shown}. "
+              "A .git directory leaks full source history; a .sql file is the whole database.",
+              "Remove them from the webroot (keep dumps in an encrypted backup dir outside it), "
+              "and block /.git at the web server as a second line.")
+    elif root_dumps:
+        r.add("webroot-exposed", WARN,
+              f"Database dump(s) in the app root: {', '.join(root_dumps[:3])}. "
+              "Safe only if the web server root is public/ — if it is the app root, these are downloadable.",
+              "Move dumps outside the app tree, encrypted; verify the nginx/apache document root is public/.")
+    else:
+        r.add("webroot-exposed", PASS, "no .git, dumps or API collections in the webroot")
+
+
+def check_cors(root: Path, r: Report) -> None:
+    """Audit 2026-12-23: wildcard CORS on four production sites."""
+    cors = root / "config" / "cors.php"
+    if not cors.exists():
+        r.add("cors-wildcard", PASS, "no published config/cors.php to audit")
+        return
+    try:
+        text = cors.read_text(errors="replace")
+    except OSError:
+        r.add("cors-wildcard", WARN, "config/cors.php exists but could not be read")
+        return
+    wildcard = bool(re.search(
+        r"['\"]allowed_origins['\"]\s*=>\s*\[[^\]]*['\"]\*['\"]", text, re.S))
+    credentials = bool(re.search(
+        r"['\"]supports_credentials['\"]\s*=>\s*true", text))
+    if wildcard and credentials:
+        r.add("cors-wildcard", FAIL,
+              "CORS allows every origin ('*') WITH credentials — any website can call your API as a logged-in user",
+              "List your own origins in config/cors.php allowed_origins; never '*' with supports_credentials.")
+    elif wildcard:
+        r.add("cors-wildcard", WARN,
+              "CORS allowed_origins is '*' — any website can call this API from a browser",
+              "Restrict allowed_origins in config/cors.php to your own domains.")
+    else:
+        r.add("cors-wildcard", PASS, "CORS origins are restricted")
+
+
+def check_sqlite_permissions(root: Path, r: Report) -> None:
+    """Audit 2026-12-23: production sqlite databases were mode 644."""
+    db_dir = root / "database"
+    files = [p for p in db_dir.glob("*.sqlite*") if p.is_file()] if db_dir.is_dir() else []
+    if not files:
+        return
+    loose = []
+    for p in files:
+        mode = mode_of(p)
+        if mode is not None and mode & 0o077:
+            loose.append(f"database/{p.name} ({mode:04o})")
+    if loose:
+        r.add("sqlite-permissions", FAIL,
+              f"SQLite database readable by group/other: {', '.join(loose[:3])}. "
+              "Anyone with shell or a neighbouring site on shared hosting can copy the whole database.",
+              "chmod 600 the sqlite file (PHP-FPM user must own it); same for -wal/-shm sidecars.")
+    else:
+        r.add("sqlite-permissions", PASS, "sqlite database files are owner-only")
+
+
+DEBUG_PACKAGES = ("laravel/telescope", "barryvdh/laravel-debugbar",
+                  "spatie/laravel-ignition", "facade/ignition")
+
+
+def check_debug_packages(root: Path, r: Report) -> None:
+    try:
+        composer = json.loads((root / "composer.json").read_text(errors="replace"))
+    except (OSError, ValueError):
+        return
+    require = composer.get("require", {}) if isinstance(composer, dict) else {}
+    found = [pkg for pkg in DEBUG_PACKAGES if pkg in require]
+    if found:
+        r.add("debug-packages", WARN,
+              f"Debug tooling in production require: {', '.join(found)}. "
+              "These expose request/config internals if their routes are reachable.",
+              "Move them to require-dev and deploy with composer install --no-dev; "
+              "if one must stay, gate its routes behind admin auth + MFA.")
+    else:
+        r.add("debug-packages", PASS, "no debug packages in production require")
+
+
+def check_composer_lock_age(root: Path, r: Report, limit_days: float = 30.0) -> None:
+    """Proxy only: an old lock usually means unpatched advisories. Run composer audit."""
+    lock = root / "composer.lock"
+    if not lock.exists():
+        return  # check_vendor already warns about the missing lock
+    try:
+        age_days = (time.time() - lock.stat().st_mtime) / 86400
+    except OSError:
+        return
+    if age_days > limit_days:
+        r.add("composer-lock-age", WARN,
+              f"composer.lock is {age_days:.0f} days old — dependencies are likely carrying unpatched advisories",
+              "Run composer audit; apply patch updates, test, and redeploy. (Age is a proxy, not a vulnerability scan.)")
+    else:
+        r.add("composer-lock-age", PASS, f"composer.lock {age_days:.0f} days old")
+
+
 def run(root: Path, backup_dirs: list[Path], max_backup_age_hours: float) -> Report:
     r = Report(path=str(root))
     if not check_laravel_root(root, r):
@@ -301,6 +435,11 @@ def run(root: Path, backup_dirs: list[Path], max_backup_age_hours: float) -> Rep
     check_writable(root, r)
     check_storage_link(root, r)
     check_vendor(root, r)
+    check_webroot_exposed(root, r)
+    check_cors(root, r)
+    check_sqlite_permissions(root, r)
+    check_debug_packages(root, r)
+    check_composer_lock_age(root, r)
     check_log_size(root, r)
     check_backups(backup_dirs, max_backup_age_hours, r)
     return r

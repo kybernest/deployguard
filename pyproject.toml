@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kybernest-deployguard"
-version = "0.1.0"
+version = "0.2.0"
 description = "A production doctor for Laravel apps — checks the things that actually break deploys"
 readme = "README.md"
 license = { text = "MIT" }

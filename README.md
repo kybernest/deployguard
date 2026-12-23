@@ -80,6 +80,12 @@ DeployGuard 0.1.0 — /www/wwwroot/myapp
 | `log-size` | Runaway `storage/logs` |
 | `backups` | No backups, stale backups (silent cron failure), missing backup dir |
 | `backup-plaintext` | Unencrypted `.sql` / `.dump` files at rest |
+| `webroot-exposed` | `.git/`, `.sql`/`.dump` dumps or Postman collections sitting in the webroot |
+| `cors-wildcard` | `allowed_origins: ['*']` in `config/cors.php` (fail when credentials are also on) |
+| `sqlite-permissions` | SQLite database file readable by group/other (644) |
+| `debug-packages` | Telescope / Debugbar / Ignition in production `require` instead of `require-dev` |
+| `composer-lock-age` | `composer.lock` older than 30 days — a proxy for unpatched advisories; run `composer audit` |
+| `app-url` / `session-secure-cookie` | Plain-http `APP_URL`, or secure session cookie explicitly disabled, in production |
 
 ## Roadmap
 
